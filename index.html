@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Face-API.js Tester</title>
+    
+    <!-- Tailwind CSS for styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Face-API.js from the requested CDN -->
+    <script src="https://cdn.jsdelivr.net/npm/face-api.js/dist/face-api.min.js"></script>
+
+    <style>
+        /* Container must be relative so the absolute canvas overlays perfectly */
+        .image-container {
+            position: relative;
+            display: inline-block;
+        }
+        #overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            z-index: 10;
+        }
+    </style>
+</head>
+<body class="bg-slate-50 min-h-screen font-sans text-slate-800 flex flex-col items-center py-12 px-4">
+
+    <div class="max-w-4xl w-full bg-white rounded-2xl shadow-xl overflow-hidden p-8 border border-slate-100">
+        <div class="text-center mb-8">
+            <h1 class="text-4xl font-extrabold tracking-tight text-slate-900 mb-2">Face-API.js Tester</h1>
+            <p class="text-slate-500">Upload an image to detect faces, landmarks, and expressions.</p>
+        </div>
+
+        <!-- Status Indicator -->
+        <div id="status-container" class="flex items-center justify-center p-4 mb-6 rounded-lg bg-blue-50 text-blue-700 border border-blue-200">
+            <svg id="loading-spinner" class="animate-spin -ml-1 mr-3 h-5 w-5 text-blue-700" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+            </svg>
+            <span id="status-text" class="font-medium">Initializing and downloading ML models (this may take a moment)...</span>
+        </div>
+
+        <!-- Controls -->
+        <div class="flex flex-col sm:flex-row items-center justify-center gap-4 mb-8">
+            <input type="file" id="imageUpload" accept="image/*" class="hidden" />
+            <button id="uploadBtn" disabled class="px-6 py-3 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg shadow-sm transition-all opacity-50 cursor-not-allowed flex items-center gap-2">
+                <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+                Upload Photo
+            </button>
+            <button id="demoBtn" disabled class="px-6 py-3 bg-slate-200 hover:bg-slate-300 text-slate-800 font-semibold rounded-lg shadow-sm transition-all opacity-50 cursor-not-allowed">
+                Use Demo Image
+            </button>
+        </div>
+
+        <!-- Image & Canvas Container -->
+        <div class="flex justify-center w-full">
+            <div class="image-container rounded-lg overflow-hidden bg-slate-100 border border-slate-200 shadow-inner flex items-center justify-center min-h-[300px] w-full max-w-2xl">
+                <p id="placeholder-text" class="text-slate-400">No image selected</p>
+                <img id="myImg" src="" alt="Face detection target" class="hidden max-w-full h-auto rounded-lg" />
+                <canvas id="overlay"></canvas>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // We use the models hosted on the original author's GitHub Pages for testing
+        const MODEL_URL = 'https://justadudewhohacks.github.io/face-api.js/models';
+        
+        // DOM Elements
+        const statusContainer = document.getElementById('status-container');
+        const statusText = document.getElementById('status-text');
+        const loadingSpinner = document.getElementById('loading-spinner');
+        const imageUpload = document.getElementById('imageUpload');
+        const uploadBtn = document.getElementById('uploadBtn');
+        const demoBtn = document.getElementById('demoBtn');
+        const imgElement = document.getElementById('myImg');
+        const canvas = document.getElementById('overlay');
+        const placeholderText = document.getElementById('placeholder-text');
+
+        // Helper to update UI status
+        function setStatus(message, state = 'info') {
+            statusText.textContent = message;
+            statusContainer.className = 'flex items-center justify-center p-4 mb-6 rounded-lg border font-medium transition-colors duration-300 ';
+            
+            if (state === 'info') {
+                statusContainer.classList.add('bg-blue-50', 'text-blue-700', 'border-blue-200');
+                loadingSpinner.classList.remove('hidden');
+            } else if (state === 'success') {
+                statusContainer.classList.add('bg-emerald-50', 'text-emerald-700', 'border-emerald-200');
+                loadingSpinner.classList.add('hidden');
+            } else if (state === 'error') {
+                statusContainer.classList.add('bg-red-50', 'text-red-700', 'border-red-200');
+                loadingSpinner.classList.add('hidden');
+            }
+        }
+
+        // Initialize Face API Models
+        async function loadModels() {
+            if (typeof faceapi === 'undefined') {
+                setStatus('Failed to load face-api.js from CDN. Check your connection.', 'error');
+                return;
+            }
+
+            try {
+                // Load the required neural network models
+                await Promise.all([
+                    faceapi.nets.ssdMobilenetv1.loadFromUri(MODEL_URL), // Bounding boxes
+                    faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL), // Facial landmarks (eyes, nose, mouth)
+                    faceapi.nets.faceExpressionNet.loadFromUri(MODEL_URL) // Expressions (happy, sad, etc)
+                ]);
+
+                setStatus('Models loaded successfully! Ready for an image.', 'success');
+                
+                // Enable buttons
+                [uploadBtn, demoBtn].forEach(btn => {
+                    btn.disabled = false;
+                    btn.classList.remove('opacity-50', 'cursor-not-allowed');
+                });
+
+                // Attach event listeners
+                uploadBtn.addEventListener('click', () => imageUpload.click());
+                demoBtn.addEventListener('click', loadDemoImage);
+                
+            } catch (error) {
+                console.error("Error loading models:", error);
+                setStatus(`Error loading models: ${error.message}`, 'error');
+            }
+        }
+
+        // Process an image and detect faces
+        async function processImage() {
+            setStatus('Detecting faces...', 'info');
+            
+            // Clear previous canvas drawings
+            const ctx = canvas.getContext('2d');
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            // Hide placeholder
+            placeholderText.classList.add('hidden');
+
+            try {
+                // Perform detection
+                const detections = await faceapi.detectAllFaces(imgElement)
+                    .withFaceLandmarks()
+                    .withFaceExpressions();
+
+                if (detections.length === 0) {
+                    setStatus('No faces detected in this image.', 'error');
+                    return;
+                }
+
+                // Match canvas dimensions to the displayed image size
+                const displaySize = { width: imgElement.width, height: imgElement.height };
+                faceapi.matchDimensions(canvas, displaySize);
+
+                // Resize detections to match the rendered image size
+                const resizedDetections = faceapi.resizeResults(detections, displaySize);
+
+                // Draw bounding boxes, landmarks, and expressions
+                faceapi.draw.drawDetections(canvas, resizedDetections);
+                faceapi.draw.drawFaceLandmarks(canvas, resizedDetections);
+                faceapi.draw.drawFaceExpressions(canvas, resizedDetections);
+
+                setStatus(`Successfully detected ${detections.length} face(s)!`, 'success');
+            } catch (error) {
+                console.error("Detection error:", error);
+                setStatus(`Detection error: ${error.message}`, 'error');
+            }
+        }
+
+        // Handle file uploads
+        imageUpload.addEventListener('change', async (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+
+            // Load the uploaded image into the img tag
+            const imgUrl = URL.createObjectURL(file);
+            imgElement.src = imgUrl;
+            imgElement.classList.remove('hidden');
+            
+            // Clear canvas while loading new image
+            canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
+
+            // Wait for image to fully load in the DOM before processing
+            imgElement.onload = processImage;
+        });
+
+        // Handle demo image
+        function loadDemoImage() {
+            // Using a reliable stock photo with clear faces for the demo
+            imgElement.crossOrigin = "anonymous"; // Required for processing external images
+            imgElement.src = "https://images.unsplash.com/photo-1543269865-cbf427effbad?q=80&w=800&auto=format&fit=crop";
+            imgElement.classList.remove('hidden');
+            
+            canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
+            imgElement.onload = processImage;
+        }
+
+        // Start everything once the DOM and scripts are ready
+        window.addEventListener('DOMContentLoaded', () => {
+            // Check every 100ms if faceapi is defined (in case defer takes a bit)
+            const checkInterval = setInterval(() => {
+                if (typeof faceapi !== 'undefined') {
+                    clearInterval(checkInterval);
+                    loadModels();
+                }
+            }, 100);
+            
+            // Timeout after 10 seconds if script fails to load
+            setTimeout(() => {
+                clearInterval(checkInterval);
+                if (typeof faceapi === 'undefined') {
+                    setStatus('Failed to connect to face-api.js CDN after 10 seconds.', 'error');
+                }
+            }, 10000);
+        });
+    </script>
+</body>
+</html>
